@@ -114,6 +114,9 @@ namespace MacintoshWallpaper
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
+            if (args.Length >= 2 && args.Length <= 3 && args[0] == "--lockscreen-component")
+                return LockScreenComponent.RunElevated(args[1], args.Length == 3 ? args[2] : null);
+
             // 1. Offline Verification / CLI 6K Render Mode:
             //    MacintoshWallpaper.exe --render-test <outDir>
             if (args.Length >= 2 && string.Equals(args[0], "--render-test", StringComparison.OrdinalIgnoreCase))
@@ -144,6 +147,11 @@ namespace MacintoshWallpaper
 
             AssetBundle assets = AssetBundle.Load();
             AppConfig config = AppConfig.Load();
+            if (config.EnableLockScreen && !new LockScreenComponent().Inspect().Ready)
+            {
+                config.EnableLockScreen = false;
+                config.Save();
+            }
 
             // 2. Standard Windows Screen Saver CLI Flags (/s, /p <hwnd>, /c)
             if (args.Length > 0)

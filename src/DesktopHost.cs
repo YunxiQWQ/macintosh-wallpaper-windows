@@ -401,6 +401,45 @@ namespace MacintoshWallpaper
         private volatile bool _previewActive;
 
         private Thread _vsyncThread;
+        private LockScreenFramePublisher _lockScreenPublisher;
+        private volatile bool _sessionLocked;
+        private bool _lockScreenFaulted;
+        private double _lastLockScreenCapture = -10.0;
+        public string LockScreenError { get; private set; }
+        internal event Action<string> LockScreenOutputFailed;
+
+        public void ApplyLockScreenChanges()
+        {
+            lock (_renderLock)
+            {
+                _lockScreenFaulted = false;
+                LockScreenError = null;
+                if (!Config.EnableLockScreen) ReleaseLockScreenOutput();
+            }
+        }
+
+        private void OnSessionSwitch(object sender, Microsoft.Win32.SessionSwitchEventArgs e)
+        {
+            if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionLock) _sessionLocked = true;
+            if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock) _sessionLocked = false;
+        }
+
+        private void ReleaseLockScreenOutput()
+        {
+            if (_lockScreenPublisher != null) { _lockScreenPublisher.Dispose(); _lockScreenPublisher = null; }
+            foreach (WallpaperSurfaceForm surface in _surfaces)
+                if (surface.Renderer != null) surface.Renderer.ReleaseLockScreenResources();
+        }
+
+        private void DisableLockScreenOutput(Exception error)
+        {
+            LockScreenError = error.Message;
+            Trace.WriteLine("Lock-screen output disabled: " + error);
+            _lockScreenFaulted = true;
+            ReleaseLockScreenOutput(); // Desktop rendering continues after an optional bridge failure.
+            Action<string> handler = LockScreenOutputFailed;
+            if (handler != null) handler(error.Message);
+        }
         private volatile bool _running;
         public volatile bool IsPaused = false;
         public volatile int MeasuredFps = 0;
@@ -414,6 +453,7 @@ namespace MacintoshWallpaper
 
             Win32Desktop.timeBeginPeriod(1);
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+            Microsoft.Win32.SystemEvents.SessionSwitch += OnSessionSwitch;
 
             RebuildSurfaces();
 
@@ -422,7 +462,7 @@ namespace MacintoshWallpaper
             {
                 Name = "MacintoshVSyncRenderThread",
                 IsBackground = true,
-                Priority = ThreadPriority.Highest
+                Priority = ThreadPriority.Normal
             };
             _vsyncThread.Start();
         }
@@ -577,6 +617,24 @@ namespace MacintoshWallpaper
 
             while (_running)
             {
+                lock (_renderLock)
+                {
+                    if (Config.EnableLockScreen && !_lockScreenFaulted)
+                    {
+                        try
+                        {
+                            Rectangle primary = Screen.PrimaryScreen.Bounds;
+                            if (_lockScreenPublisher == null)
+                                _lockScreenPublisher = new LockScreenFramePublisher(primary.Width, primary.Height);
+                            else _lockScreenPublisher.Resize(primary.Width, primary.Height);
+                            _lockScreenPublisher.Heartbeat();
+                        }
+                        catch (Exception error) { DisableLockScreenOutput(error); }
+                    }
+                    else if (_lockScreenPublisher != null) ReleaseLockScreenOutput();
+                }
+                bool secureOutput = Config.EnableLockScreen && !_lockScreenFaulted && _sessionLocked;
+                bool compatibleMultiMonitor = Config.MultiMonitorCompatibility && Screen.AllScreens.Length > 1;
                 if (IsPaused)
                 {
                     Thread.Sleep(50);
@@ -589,7 +647,12 @@ namespace MacintoshWallpaper
                 VSyncMode vsMode = Config.VSync;
                 int hz = Math.Max(30, DisplayRefreshHz);
 
-                if (vsMode == VSyncMode.PowerSave60 && hz > 75)
+                if (secureOutput || compatibleMultiMonitor)
+                {
+                    // DwmFlush on the normal desktop is not a secure-desktop clock.
+                    Thread.Sleep(Math.Max(1, (int)Math.Ceiling(1000.0 / 60.0 - (clock.Elapsed.TotalSeconds - lastWallSec) * 1000.0)));
+                }
+                else if (vsMode == VSyncMode.PowerSave60 && hz > 75)
                 {
                     // Pace cleanly near 60 FPS using integer VBlank divider when >=120Hz, or precision sleep + DwmFlush
                     double targetInterval = 1.0 / 60.0;
@@ -634,6 +697,7 @@ namespace MacintoshWallpaper
                 double maxCorr = idealVBlank * 0.005;
                 double pllDt = snappedDt + Math.Max(-maxCorr, Math.Min(maxCorr, phaseError * 0.02));
                 virtualSec += pllDt;
+                if (secureOutput || compatibleMultiMonitor) { pllDt = rawDt; virtualSec = nowWallSec; }
 
                 // FPS telemetry (1s window)
                 fpsFrames++;
@@ -666,7 +730,10 @@ namespace MacintoshWallpaper
                         {
                             s.IsOccluded = Config.PauseOnFullscreen && Win32Desktop.IsMonitorCoveredByMaximizedWindow(s.TargetMonitorBounds);
                         }
-                        if (s.IsOccluded || s.Renderer == null) continue;
+                        bool primaryOutput = _lockScreenPublisher != null && s.TargetMonitorBounds == Screen.PrimaryScreen.Bounds;
+                        bool needsWarmFrame = primaryOutput && !_lockScreenPublisher.HasFrame;
+                        if ((s.IsOccluded && !(primaryOutput && (secureOutput || needsWarmFrame))) || s.Renderer == null) continue;
+                        if (secureOutput && !primaryOutput) continue;
                         allOccluded = false;
 
                         float phase = Config.IndependentMultiMonitor ? (baseSpecPhase + s.SpectrumOffset) : baseSpecPhase;
@@ -674,7 +741,22 @@ namespace MacintoshWallpaper
                             s.Canvas, pllDt, Config.AnimationSpeed, Config.ZoomScale, Config.Behavior, isIdleActive);
 
                         ThemeColors colors = ColorPalettes.Evaluate(Config.Theme, phase, state.SceneSerial + i * 31);
-                        s.Renderer.RenderFrame(s.Canvas.Buffer, s.Canvas.ContentHash, state, colors, vsync: false);
+                        if (primaryOutput)
+                        {
+                            try
+                            {
+                                bool capture = nowWallSec - _lastLockScreenCapture >= (secureOutput ? 1.0 / 60.0 : 1.0 / 15.0);
+                                if (!secureOutput)
+                                    s.Renderer.RenderFrameWithLockScreen(_lockScreenPublisher, capture, s.Canvas.Buffer, s.Canvas.ContentHash, state, colors);
+                                else if (capture)
+                                    s.Renderer.PublishLockScreenFrame(_lockScreenPublisher, s.Canvas.Buffer, s.Canvas.ContentHash, state, colors);
+                                else s.Renderer.PollLockScreenFrames(_lockScreenPublisher);
+                                if (capture) _lastLockScreenCapture = nowWallSec;
+                            }
+                            catch (Exception error) { DisableLockScreenOutput(error); }
+                        }
+                        else if (!secureOutput)
+                            s.Renderer.RenderFrame(s.Canvas.Buffer, s.Canvas.ContentHash, state, colors, vsync: false);
                     }
 
                     if (_previewActive && _previewRenderer != null)
@@ -723,9 +805,11 @@ namespace MacintoshWallpaper
                 _vsyncThread.Join(1000);
 
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+            Microsoft.Win32.SystemEvents.SessionSwitch -= OnSessionSwitch;
             DetachPreviewTarget();
             lock (_renderLock)
             {
+                ReleaseLockScreenOutput();
                 DisposeSurfacesLocked();
             }
             Win32Desktop.timeEndPeriod(1);

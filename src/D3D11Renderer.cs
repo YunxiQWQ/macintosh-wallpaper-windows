@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 
 namespace MacintoshWallpaper
 {
-    public unsafe class D3D11Renderer : IDisposable
+    public unsafe partial class D3D11Renderer : IDisposable
     {
         #region Native Direct3D 11 & D3DCompiler Structures & Imports
 
@@ -482,13 +482,16 @@ float4 PSMain(VSOut i) : SV_Target
             scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
 
             uint fl;
+            IntPtr displayAdapter = FindDisplayAdapter(hwnd);
             int hr = D3D11CreateDeviceAndSwapChain(
-                IntPtr.Zero, D3D_DRIVER_TYPE_HARDWARE, IntPtr.Zero, 0,
+                displayAdapter, displayAdapter == IntPtr.Zero ? D3D_DRIVER_TYPE_HARDWARE : 0u, IntPtr.Zero, 0,
                 IntPtr.Zero, 0, D3D11_SDK_VERSION, ref scd,
                 out _swapChain, out _device, out fl, out _context);
+            SafeRelease(ref displayAdapter);
 
             if (hr < 0)
             {
+                DisplayAdapterName = "Fallback adapter";
                 // Fallback to legacy DISCARD or WARP software rasterizer if needed
                 scd.BufferCount = 1;
                 scd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
@@ -698,8 +701,10 @@ float4 PSMain(VSOut i) : SV_Target
         public void RenderFrame(byte[] macBuffer, ulong contentHash, FrameRenderState state, ThemeColors colors, bool vsync = true)
         {
             if (_swapChain == IntPtr.Zero || _rtv == IntPtr.Zero) return;
+            if (!vsync && !CanSubmitDesktopFrame()) return;
             UploadCanvasAndDraw(_rtv, _width, _height, macBuffer, contentHash, state, colors);
-            _fnPresent(_swapChain, vsync ? 1u : 0u, 0u);
+            if (vsync) _fnPresent(_swapChain, 1, 0);
+            else PresentDesktopFrame();
         }
 
         public void RenderOffscreenPng(int width, int height, byte[] macBuffer, FrameRenderState state, ThemeColors colors, string outputPath)
@@ -768,6 +773,8 @@ float4 PSMain(VSOut i) : SV_Target
 
         public void Dispose()
         {
+            ReleaseLockScreenResources();
+            SafeRelease(ref _frameQuery);
             SafeRelease(ref _macSrv);
             SafeRelease(ref _macTex);
             SafeRelease(ref _cbuffer);

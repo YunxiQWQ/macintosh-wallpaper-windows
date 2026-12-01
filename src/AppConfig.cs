@@ -14,6 +14,8 @@ namespace MacintoshWallpaper
 
     public class AppConfig
     {
+        public bool EnableLockScreen = false; // Optional Windhawk companion; no IPC/readback when disabled.
+        public bool MultiMonitorCompatibility = true;
         public ColorTheme Theme = ColorTheme.Spectrum;
         public DesktopBehaviorMode Behavior = DesktopBehaviorMode.LiveContinuous;
         public VSyncMode VSync = VSyncMode.NativeVSync;
@@ -60,6 +62,8 @@ namespace MacintoshWallpaper
 
                     switch (k)
                     {
+                        case "EnableLockScreen": if (bool.TryParse(v, out bv)) cfg.EnableLockScreen = bv; break;
+                        case "MultiMonitorCompatibility": if (bool.TryParse(v, out bv)) cfg.MultiMonitorCompatibility = bv; break;
                         case "Theme": if (Enum.TryParse(v, true, out ct)) cfg.Theme = ct; break;
                         case "Behavior": if (Enum.TryParse(v, true, out dbm)) cfg.Behavior = dbm; break;
                         case "VSync": if (Enum.TryParse(v, true, out vsm)) cfg.VSync = vsm; break;
@@ -83,6 +87,8 @@ namespace MacintoshWallpaper
             {
                 StringBuilder sb = new StringBuilder();
                 sb.AppendLine("# Macintosh Dynamic Wallpaper Configuration");
+                sb.AppendLine("EnableLockScreen=" + EnableLockScreen);
+                sb.AppendLine("MultiMonitorCompatibility=" + MultiMonitorCompatibility);
                 sb.AppendLine("Theme=" + Theme);
                 sb.AppendLine("Behavior=" + Behavior);
                 sb.AppendLine("VSync=" + VSync);

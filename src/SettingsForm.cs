@@ -192,6 +192,8 @@ namespace MacintoshWallpaper
         private CheckBox _chkPauseFullscreen;
         private CheckBox _chkMultiMonitor;
         private CheckBox _chkAutoStart;
+        private CheckBox _chkLockScreen;
+        private CheckBox _chkMultiMonitorCompatibility;
 
         private struct ComboItem<T>
         {
@@ -225,6 +227,27 @@ namespace MacintoshWallpaper
 
             BuildUI();
             LoadValuesFromConfig();
+            if (_manager != null) _manager.LockScreenOutputFailed += OnLockScreenOutputFailed;
+        }
+
+        private void OnLockScreenOutputFailed(string message)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            try
+            {
+                BeginInvoke(new Action(() =>
+                {
+                    if (!IsDisposed) MessageBox.Show(this, "锁屏画面输出已停止，桌面继续运行。\n" + message,
+                        "锁屏输出", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }));
+            }
+            catch (InvalidOperationException) { }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _manager != null) _manager.LockScreenOutputFailed -= OnLockScreenOutputFailed;
+            base.Dispose(disposing);
         }
 
         private void BuildUI()
@@ -434,6 +457,30 @@ namespace MacintoshWallpaper
             };
             Controls.Add(_chkAutoStart);
 
+            cy += 28;
+            _chkLockScreen = new CheckBox { Name = "EnableLockScreen", Text = "锁屏动画", Location = SP(rightX + 2, cy), AutoSize = true };
+            _chkLockScreen.CheckedChanged += OnLockScreenChanged;
+            Controls.Add(_chkLockScreen);
+            Button lockScreenSetup = CreateStyledButton("组件设置…", SP(rightX + rightW - 96, cy - 4), SS(96, 28), false);
+            lockScreenSetup.Name = "LockScreenComponentSettings";
+            lockScreenSetup.Click += (sender, args) =>
+            {
+                using (var setup = new LockScreenSetupForm())
+                {
+                    DialogResult result = setup.ShowDialog(this);
+                    if (result == DialogResult.OK) _chkLockScreen.Checked = true;
+                    else if (result == DialogResult.No) _chkLockScreen.Checked = false;
+                }
+            };
+            Controls.Add(lockScreenSetup);
+            if (Screen.AllScreens.Length > 1)
+            {
+                cy += 28;
+                _chkMultiMonitorCompatibility = new CheckBox { Text = "多屏兼容（最高 60 FPS）", Location = SP(rightX + 2, cy), AutoSize = true };
+                _chkMultiMonitorCompatibility.CheckedChanged += OnControlChanged;
+                Controls.Add(_chkMultiMonitorCompatibility);
+            }
+
             int bottomMost = Math.Max(row3Y + 38, cy + 28) + 20;
             ClientSize = SS(rightX + rightW + 20, bottomMost);
         }
@@ -500,6 +547,8 @@ namespace MacintoshWallpaper
             _sldZoom.Value = Math.Max(_sldZoom.Minimum, Math.Min(_sldZoom.Maximum, (int)Math.Round(c.ZoomScale * 100f)));
             _lblZoomVal.Text = string.Format("缩放 {0:0.00}x", _sldZoom.Value / 100.0);
 
+            _chkLockScreen.Checked = c.EnableLockScreen;
+            if (_chkMultiMonitorCompatibility != null) _chkMultiMonitorCompatibility.Checked = c.MultiMonitorCompatibility;
             _chkPauseFullscreen.Checked = c.PauseOnFullscreen;
             _chkMultiMonitor.Checked = c.IndependentMultiMonitor;
             _chkAutoStart.Checked = AppConfig.IsAutoStartEnabled();
@@ -525,12 +574,33 @@ namespace MacintoshWallpaper
             c.ZoomScale = _sldZoom.Value / 100f;
             _lblZoomVal.Text = string.Format("缩放 {0:0.00}x", c.ZoomScale);
 
+            c.EnableLockScreen = _chkLockScreen.Checked;
+            if (_chkMultiMonitorCompatibility != null) c.MultiMonitorCompatibility = _chkMultiMonitorCompatibility.Checked;
             c.PauseOnFullscreen = _chkPauseFullscreen.Checked;
             c.IndependentMultiMonitor = _chkMultiMonitor.Checked;
 
             c.Save();
             if (sender == _cmbScene)
                 _manager.ApplyConfigChanges();
+            if (sender == _chkLockScreen)
+                _manager.ApplyLockScreenChanges();
+        }
+
+        private void OnLockScreenChanged(object sender, EventArgs args)
+        {
+            if (_loading || _manager == null) return;
+            if (_chkLockScreen.Checked && !new LockScreenComponent().Inspect().Ready)
+            {
+                _loading = true;
+                _chkLockScreen.Checked = false;
+                _loading = false;
+                using (var setup = new LockScreenSetupForm())
+                    if (setup.ShowDialog(this) != DialogResult.OK) return;
+                _loading = true;
+                _chkLockScreen.Checked = true;
+                _loading = false;
+            }
+            OnControlChanged(_chkLockScreen, args);
         }
 
         private void OnSetCurrentAsDefaultWallpaperClicked(object sender, EventArgs e)

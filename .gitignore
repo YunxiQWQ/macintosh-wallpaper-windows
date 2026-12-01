@@ -3,6 +3,11 @@
 *.scr
 *.pdb
 dist/
+build/
+release/
 raw_images/
 .vs/
 .vscode/
+*.dll
+verification-output/
+extras/windhawk-lockscreen/installed-result.json

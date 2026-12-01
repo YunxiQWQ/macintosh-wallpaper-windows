@@ -23,6 +23,10 @@
 
 ## Download & Usage
 
+### Optional native Windows lock screen
+
+An **off-by-default** lock-screen option shares the existing scene with a separate Windhawk companion. First enablement opens an in-app setup window that handles dependencies, UAC, installation checks and removal; end users do not run scripts. Mixed-GPU desktops use display-specific adapters and nonblocking frame transfer, with an optional 60 FPS compatibility mode. See [setup, validation and limitations](docs/lockscreen.md); the [GPL-3.0 companion](extras/windhawk-lockscreen/README.md) remains separate from the MIT desktop executable.
+
 Download **`MacintoshWallpaper-v1.0.0-win-x64.zip`** from [**Releases**](../../releases):
 
 1. **Live Desktop Wallpaper**: Run `MacintoshWallpaper.exe`. Double-click the Happy Mac tray icon anytime to open settings.
